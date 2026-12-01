@@ -1,9 +1,15 @@
 import os
+from pathlib import Path
 import tempfile
 from typing import Dict, List, Optional
-from excel_error_chatbot import ExcelErrorChatbot
+
+from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
+
+from excel_error_chatbot import ExcelErrorChatbot
+
+load_dotenv(dotenv_path=Path(__file__).resolve().parent / ".env", override=False)
 
 app = FastAPI(title="Excel Error Chatbot API")
 SESSIONS: Dict[str, ExcelErrorChatbot] = {}
@@ -18,6 +24,11 @@ def _parse_csv(raw: Optional[str]) -> List[str]:
   if not raw:
     return []
   return [item.strip() for item in raw.split(",") if item.strip()]
+
+
+@app.get("/")
+def root():
+  return {"status": "ok", "message": "Excel Error Chatbot API đang chạy."}
 
 
 @app.post("/upload")

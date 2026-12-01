@@ -1,10 +1,16 @@
-import json
 import os
+from pathlib import Path
 from typing import Any, Dict, List, Optional
-from excel_scanner_v2 import quet_loi_excel
+
+from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 import openpyxl
+
+from excel_scanner_v2 import _detect_header_row, quet_loi_excel
+
+# Nạp .env ngay tại thư mục dự án (nếu có)
+load_dotenv(dotenv_path=Path(__file__).resolve().parent / ".env", override=False)
 
 
 class ExcelErrorChatbot:
@@ -16,19 +22,31 @@ class ExcelErrorChatbot:
       allow_negative_columns: Optional[List[str]] = None,
       model_name: str = "gemini-2.5-flash",
   ):
+    api_key = os.environ.get("GEMINI_API_KEY")
+    if not api_key:
+      raise RuntimeError(
+          "Thiếu GEMINI_API_KEY. Hãy đặt biến môi trường hoặc thêm vào file"
+          " .env."
+      )
+
     self.excel_path = excel_path
     self.model_name = model_name
-    self.client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+    self.client = genai.Client(
+    api_key=api_key,
+    http_options=types.HttpOptions(api_version="v1beta"),
+      )
 
-    # Quét lỗi một lần khi nạp file
     self.errors: List[Dict[str, Any]] = quet_loi_excel(
         excel_path,
         unique_columns=unique_columns,
         allow_negative_columns=allow_negative_columns,
     )
     self._wb_cache = openpyxl.load_workbook(excel_path, data_only=True)
+    self._header_rows: Dict[str, int] = {
+        name: _detect_header_row(self._wb_cache[name])
+        for name in self._wb_cache.sheetnames
+    }
 
-    # ---- Khai báo các Tool cho LLM ----
     def tong_quan_loi() -> Dict[str, Any]:
       """Trả về tổng số lỗi, thống kê theo loại lỗi và theo từng sheet."""
       by_type: Dict[str, int] = {}
@@ -82,31 +100,37 @@ class ExcelErrorChatbot:
       if row < 1 or row > ws.max_row:
         return {"error": f"Dòng {row} nằm ngoài phạm vi sheet '{sheet}'"}
 
+      hdr_row = self._header_rows.get(sheet, 1)
       row_data = {}
       cols = min(ws.max_column, max_cols)
       for c in range(1, cols + 1):
         col_letter = openpyxl.utils.get_column_letter(c)
         coord = f"{col_letter}{row}"
-        header = ws.cell(row=1, column=c).value
+        header = ws.cell(row=hdr_row, column=c).value
         val = ws.cell(row=row, column=c).value
         row_data[coord] = {"header": header, "value": val}
-      return {"sheet": sheet, "row": row, "cells": row_data}
+      return {
+          "sheet": sheet,
+          "header_row": hdr_row,
+          "row": row,
+          "cells": row_data,
+      }
 
     self.tools = [tong_quan_loi, loc_loi, doc_ngu_canh_dong]
 
     system_instruction = (
-        "Bạn là trợ lý kỹ thuật kiểm tra lỗi file Excel.\n"
+        "Bạn là trợ lý hỗ trợ kiểm tra lỗi file Excel.\n"
         "QUY TẮC BẮT BUỘC:\n"
-        "1. Luôn gọi tool (`tong_quan_loi`, `loc_loi`, `doc_ngu_canh_dong`) để"
-        " lấy dữ liệu thật trước khi trả lời.\n"
-        "2. Mọi nhận định về lỗi PHẢI trích dẫn chính xác `sheet`, `cell`"
-        " (tọa độ ô), `loai_loi` và `chi_tiet` từ kết quả tool.\n"
-        "3. Không tự bịa thêm tọa độ ô, giá trị ô hoặc loại lỗi không có"
-        " trong tool output.\n"
-        "4. Trả lời rõ ràng, ngắn gọn, có cấu trúc bằng tiếng Việt."
+        "1. Luôn tra cứu dữ liệu thực tế từ hệ thống công cụ trước khi trả"
+        " lời.\n"
+        "2. Trả lời NGẮN GỌN, XÚC TÍCH (tối đa 5-8 gạch đầu dòng), tập trung"
+        " vào số lượng lỗi, các nhóm lỗi chính và hướng khắc phục nhanh.\n"
+        "3. Không liệt kê danh sách tọa độ ô dài dòng trừ khi người dùng hỏi"
+        " đích danh một ô hoặc một sheet cụ thể.\n"
+        "4. Không nhắc tên hàm, tên biến hoặc tham số kỹ thuật.\n"
+        "5. Không tự bịa dữ liệu ngoài kết quả kiểm tra."
     )
 
-    # Khởi tạo phiên chat có giữ lịch sử hội thoại
     self.chat = self.client.chats.create(
         model=self.model_name,
         config=types.GenerateContentConfig(
@@ -120,21 +144,8 @@ class ExcelErrorChatbot:
     response = self.chat.send_message(question)
     return response.text or "Không có phản hồi từ mô hình."
 
-
-if __name__ == "__main__":
-  bot = ExcelErrorChatbot(
-      excel_path="mau_du_lieu.xlsx",
-      unique_columns=["Mã hồ sơ", "Mã thiết bị"],
-      allow_negative_columns=["Chênh lệch"],
-  )
-
-  print(
-      "Đã quét xong file. Nhập câu hỏi về lỗi Excel (gõ 'exit' để thoát):"
-  )
-  while True:
-    user_q = input("\nBạn: ").strip()
-    if not user_q:
-      continue
-    if user_q.lower() in ("exit", "quit"):
-      break
-    print(f"\nBot: {bot.ask(user_q)}")
+  def close(self) -> None:
+    try:
+      self._wb_cache.close()
+    except Exception:
+      pass
