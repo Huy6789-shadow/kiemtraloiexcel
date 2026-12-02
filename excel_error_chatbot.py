@@ -13,6 +13,19 @@ from excel_scanner_v2 import _detect_header_row, quet_loi_excel
 load_dotenv(dotenv_path=Path(__file__).resolve().parent / ".env", override=False)
 
 
+def _create_genai_client() -> genai.Client:
+  api_key = os.environ.get("GEMINI_API_KEY")
+  if not api_key:
+    raise RuntimeError(
+        "Thiếu GEMINI_API_KEY. Hãy đặt biến môi trường hoặc thêm vào file"
+        " .env."
+    )
+  return genai.Client(
+      api_key=api_key,
+      http_options=types.HttpOptions(api_version="v1beta"),
+  )
+
+
 class ExcelErrorChatbot:
 
   def __init__(
@@ -22,19 +35,9 @@ class ExcelErrorChatbot:
       allow_negative_columns: Optional[List[str]] = None,
       model_name: str = "gemini-2.5-flash",
   ):
-    api_key = os.environ.get("GEMINI_API_KEY")
-    if not api_key:
-      raise RuntimeError(
-          "Thiếu GEMINI_API_KEY. Hãy đặt biến môi trường hoặc thêm vào file"
-          " .env."
-      )
-
     self.excel_path = excel_path
     self.model_name = model_name
-    self.client = genai.Client(
-    api_key=api_key,
-    http_options=types.HttpOptions(api_version="v1beta"),
-      )
+    self.client = _create_genai_client()
 
     self.errors: List[Dict[str, Any]] = quet_loi_excel(
         excel_path,
@@ -149,3 +152,30 @@ class ExcelErrorChatbot:
       self._wb_cache.close()
     except Exception:
       pass
+
+
+class ExcelGeneralChatbot:
+
+  def __init__(self, model_name: str = "gemini-2.5-flash"):
+    self.client = _create_genai_client()
+    self.chat = self.client.chats.create(
+        model=model_name,
+        config=types.GenerateContentConfig(
+            system_instruction=(
+                "Bạn là trợ lý hướng dẫn Excel bằng tiếng Việt. Hỗ trợ giải "
+                "thích các mã lỗi Excel, công thức và hàm, liên kết tới ô, "
+                "sheet hoặc workbook khác, và cách sử dụng ứng dụng này. "
+                "Khi hướng dẫn công thức, nêu rõ dấu phân tách đối số có thể "
+                "là dấu phẩy hoặc chấm phẩy tùy thiết lập vùng của Excel. "
+                "Nếu thiếu dữ kiện, hãy hỏi công thức nguyên văn, mã lỗi và "
+                "giá trị liên quan; phân biệt điều đã xác nhận với khả năng "
+                "nguyên nhân. Không khẳng định đã kiểm tra một workbook nếu "
+                "người dùng chưa tải file lên."
+            ),
+            temperature=0.2,
+        ),
+    )
+
+  def ask(self, question: str) -> str:
+    response = self.chat.send_message(question)
+    return response.text or "Không có phản hồi từ mô hình."

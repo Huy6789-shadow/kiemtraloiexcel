@@ -10,7 +10,7 @@ import zipfile
 from dotenv import load_dotenv
 import streamlit as st
 
-from excel_error_chatbot import ExcelErrorChatbot
+from excel_error_chatbot import ExcelErrorChatbot, ExcelGeneralChatbot
 from excel_scanner_v2 import xuat_file_excel_auto_fix, xuat_file_excel_to_do
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -70,6 +70,11 @@ SUGGESTED_QUESTIONS: List[str] = [
     "Tóm tắt nhanh các nhóm lỗi chính và cách sửa",
     "Các lỗi ngày tháng và liên kết nằm ở trang tính và dòng nào?",
     "Kiểm tra các lỗi công thức và số âm bất thường",
+]
+GENERAL_SUGGESTED_QUESTIONS: List[str] = [
+    "Lỗi #REF! do liên kết workbook bị hỏng thì xử lý thế nào?",
+    "Giải thích #DIV/0!, #VALUE! và #N/A",
+    "Hướng dẫn viết hàm IFERROR và XLOOKUP",
 ]
 
 
@@ -512,6 +517,101 @@ if not os.environ.get("GEMINI_API_KEY"):
   )
   st.stop()
 
+with st.container(border=True):
+  chat_col, guide_col = st.columns([1.35, 1])
+
+  with chat_col:
+    st.subheader(f"{ICONS['chat']} Hỏi đáp Excel — không cần tải file")
+    st.caption(
+        "Hỏi về lỗi thường gặp, liên kết workbook, cách viết hàm hoặc cách dùng"
+        " ứng dụng. Muốn phân tích lỗi trong file, hãy tải file ở bên dưới."
+    )
+
+    general_messages = st.session_state.setdefault("general_messages", [])
+    for msg in general_messages:
+      with st.chat_message(msg["role"], avatar=_resolve_avatar(msg["role"])):
+        st.markdown(msg["content"])
+
+    quick_cols = st.columns(len(GENERAL_SUGGESTED_QUESTIONS))
+    selected_general_question: str | None = None
+    for idx, question in enumerate(GENERAL_SUGGESTED_QUESTIONS):
+      with quick_cols[idx]:
+        if st.button(
+            question,
+            key=f"general_quick_q_{idx}",
+            use_container_width=True,
+        ):
+          selected_general_question = question
+
+    with st.form("general_excel_chat_form", clear_on_submit=True):
+      general_input = st.text_input(
+          "Câu hỏi Excel",
+          placeholder="Ví dụ: Vì sao hàm XLOOKUP trả về #N/A?",
+      )
+      general_submitted = st.form_submit_button(
+          "Gửi câu hỏi", use_container_width=True
+      )
+
+    active_general_question = selected_general_question or (
+        general_input.strip() if general_submitted else ""
+    )
+    if active_general_question:
+      general_messages.append({
+          "role": "user",
+          "content": active_general_question,
+      })
+      with st.spinner("Đang tìm hướng dẫn Excel phù hợp..."):
+        general_chatbot = st.session_state.get("general_excel_chatbot")
+        if general_chatbot is None:
+          general_chatbot = ExcelGeneralChatbot()
+          st.session_state["general_excel_chatbot"] = general_chatbot
+        general_answer = general_chatbot.ask(active_general_question)
+      general_messages.append({
+          "role": "assistant",
+          "content": general_answer,
+      })
+      st.rerun()
+
+  with guide_col:
+    st.subheader("🧭 Lỗi Excel thường gặp")
+    st.markdown(
+        "**Liên kết bị hỏng — `#REF!`**\n"
+        "- Tham chiếu ô/sheet bị xóa hoặc đổi tên; workbook nguồn bị di chuyển"
+        " hoặc đổi tên.\n"
+        "- Với liên kết workbook, kiểm tra **Data → Workbook Links → Change"
+        " Source**. Lưu bản sao trước khi ngắt liên kết.\n"
+        "- Siêu liên kết mở sai: kiểm tra URL hoặc đường dẫn tệp đích."
+    )
+    st.markdown(
+        "**Quy tắc viết hàm**\n"
+        "- Bắt đầu bằng `=`; đủ đối số và đúng thứ tự; ghép đủ dấu ngoặc.\n"
+        "- Văn bản đặt trong dấu ngoặc kép; vùng ô dùng `:`.\n"
+        "- Dấu phân cách đối số có thể là `,` hoặc `;` tùy thiết lập Excel."
+    )
+    st.code(
+        '=XLOOKUP(E2,A:A,B:B,"Không tìm thấy")\n'
+        '=IFERROR(A2/B2,"Kiểm tra dữ liệu")'
+    )
+    with st.expander("Một số mã lỗi phổ biến"):
+      st.markdown(
+          "- `#DIV/0!`: chia cho 0 hoặc ô chia trống.\n"
+          "- `#VALUE!`: sai kiểu dữ liệu/đối số.\n"
+          "- `#NAME?`: sai tên hàm hoặc tên vùng chưa khai báo.\n"
+          "- `#N/A`: hàm tra cứu không tìm thấy giá trị.\n"
+          "- `#NUM!`: đối số hoặc kết quả số không hợp lệ.\n"
+          "- `#NULL!`: vùng tham chiếu giao nhau không đúng.\n"
+          "- `#SPILL!`: vùng kết quả mảng bị ô khác chặn.\n"
+          "- `#CALC!`: Excel không thể tính kết quả trong tình huống đó."
+      )
+    st.markdown(
+        "[Microsoft: lỗi công thức](https://support.microsoft.com/en-us/"
+        "office/how-to-avoid-broken-formulas-in-excel-8309381d-33e8-42f6-"
+        "b889-84ef6df1d586) · "
+        "[Quản lý liên kết workbook](https://support.microsoft.com/en-us/"
+        "excel/manage-workbook-links)"
+    )
+
+st.markdown("### 📎 Tải file để kiểm tra lỗi cụ thể")
 uploaded_files = st.file_uploader(
     "Tải lên một hoặc nhiều file Excel (.xlsx) cần kiểm tra",
     type=["xlsx"],
